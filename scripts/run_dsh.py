@@ -15,11 +15,12 @@ Exit codes: 0 Harness completed; 2 configuration; 3 launch; 4 authentication;
 10 wrapper-known session selection mismatch; 11 local I/O; 12 cancellation;
 13 cleanup/finalization issue (any captured answer is preserved).
 
-Installed protocol reference: @deepseek-ai/dsh-headless 0.2.1-rc.2,
-lib/json-stream-BA-F3lfb.js and lib/index.js. Raw task, stderr, tool inputs,
-tool results, reasoning and intermediate text are NEVER written to wrapper
-logs or status files. The bounded final answer is returned to the caller, not
-saved in logs. This is collection minimization, not a claim that arbitrary
+Installed protocol reference: @deepseek-ai/dsh-headless 0.2.2-rc.1 package
+contract (lib/types/json-stream.d.ts) and entry point lib/index.js. Hashed
+implementation filenames vary by installation and are not stable source
+pointers. Raw task, stderr, tool inputs, tool results, reasoning and
+intermediate text are NEVER written to wrapper logs or status files. The
+bounded final answer is returned to the caller, not saved in logs. This is collection minimization, not a claim that arbitrary
 final answers or Harness's own durable session storage can be universally
 secret-redacted.
 """
@@ -70,6 +71,12 @@ _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _SAFE_TOOL = re.compile(r"[A-Za-z0-9_./:-]{1,128}\Z")
 _CONTROL_CHECK_INTERVAL = 0.5
 _MAX_DIAGNOSTICS = 32
+# Installed TurnEndReasonMap (dsh-session types) and AgentCancelCause. These
+# bound structure validation of the final event's reason; nested error text is
+# never compared because the durable turn_end copy may be bounded/truncated.
+_TURN_REASON_KINDS = frozenset({"completed", "aborted", "blocked", "error",
+                                "max-tokens", "interrupted", "forked"})
+_TURN_CANCEL_KINDS = frozenset({"user", "parent", "hook", "disposed", "legacy"})
 
 
 def diagnostic(category: str, code: str) -> dict[str, str]:
@@ -156,6 +163,48 @@ def _identifier(value: Any) -> bool:
         return len(value.encode("utf-8")) <= 4096
     except UnicodeEncodeError:
         return False
+
+
+def _finite_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError):
+        return False
+
+
+def _valid_llm_failure(value: Any) -> bool:
+    """LlmFailure requires string message/code plus typed optional facts."""
+    if not isinstance(value, dict):
+        return False
+    if not isinstance(value.get("message"), str) or not isinstance(value.get("code"), str):
+        return False
+    for key in ("status", "providerRetryAfterMs", "offloadImages"):
+        if key in value and not _finite_number(value[key]):
+            return False
+    return "requestId" not in value or isinstance(value["requestId"], str)
+
+
+def _valid_turn_reason(value: Any) -> bool:
+    """Validate an installed TurnEndReason variant without reading error text."""
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("kind")
+    if not isinstance(kind, str) or kind not in _TURN_REASON_KINDS:
+        return False
+    if kind == "error":
+        return _valid_llm_failure(value.get("error"))
+    if kind == "aborted":
+        cause = value.get("reason")
+        if not isinstance(cause, dict):
+            return False
+        cause_kind = cause.get("kind")
+        if not isinstance(cause_kind, str) or cause_kind not in _TURN_CANCEL_KINDS:
+            return False
+        if cause_kind == "hook":
+            return isinstance(cause.get("reason"), str)
+    return True
 
 
 def _positive_number(value: Any, code: str) -> float:
@@ -474,6 +523,22 @@ class ProtocolParser:
             self._last_text = self._step_text
             self._last_text_complete = self._step_text_complete
 
+    def _check_final_fields(self, event: dict[str, Any]) -> None:
+        """Optional new final fields, when present, must be valid and consistent."""
+        if "sessionId" in event:
+            session_id = event["sessionId"]
+            if not _identifier(session_id):
+                self._fail("SESSION_ID_INVALID")
+            elif session_id != self.session_id:
+                self._fail("SESSION_ID_MISMATCH")
+        if "reason" in event:
+            reason = event["reason"]
+            if not _valid_turn_reason(reason):
+                self._fail("TURN_REASON_INVALID")
+            elif (self.turn_end is not None
+                  and reason["kind"] != self.turn_end["reason"]["kind"]):
+                self._fail("TURN_REASON_MISMATCH")
+
     def feed(self, line: str) -> dict[str, Any]:
         self.events += 1
         try:
@@ -593,6 +658,7 @@ class ProtocolParser:
             self.final_seen = True
             if self.active_turn is not None or self.turn_end is None:
                 self._fail("FINAL_ORDER_INVALID")
+            self._check_final_fields(event)
             text = event.get("text")
             if not isinstance(text, str):
                 self._fail("FINAL_TEXT_INVALID")

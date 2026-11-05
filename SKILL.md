@@ -9,6 +9,14 @@ description: 把明确、限定范围的子任务通过普通 Codex subagent 交
 `scripts/run_dsh.py` 并回传结果。Harness 拥有自己的模型、上下文、工具和 session。
 完整操作、进度/错误语义和恢复规则见 [references/usage.md](references/usage.md)。
 
+## 安装与兼容性维护
+
+更新已有安装时显式复用已加载技能目录作为 `--dest`，并复用 bridge 所在的
+`--config-home`；Codex 私有安装通常位于 `${CODEX_HOME:-$HOME/.codex}/skills`。
+安装器无参数目标仍是共享目录，不能据此覆盖其他 agent 的共享副本。保留已有
+profile、模型和有序 patches。升级校验与当前版本边界见
+[兼容性验证](references/compatibility.md)。
+
 ## 主 agent
 
 1. 明确任务、绝对 cwd、允许的操作、验收条件，以及可选的 profile、按序 patch、

@@ -20,6 +20,8 @@ import unittest
 
 
 WRAPPER = Path(__file__).with_name("run_dsh.py")
+sys.path.insert(0, str(WRAPPER.parent))
+import run_dsh  # noqa: E402  (same directory; direct protocol tests)
 OFFICIAL_CONFIG = os.environ.get("CODEX_DSH_OFFICIAL_CONFIG")
 # Optional public composition identity for the official --dump-config lane.
 OFFICIAL_PROVIDER = os.environ.get("CODEX_DSH_TEST_PROVIDER", "deepseek-official")
@@ -41,8 +43,8 @@ def start(turn=0):
 def end(reason=None, turn=0):
     emit({"type":"status", "phase":"turn_end", "turn":turn,
           "reason": reason or {"kind":"completed"}})
-def final(text="done"):
-    emit({"type":"final", "text":text})
+def final(text="done", **fields):
+    emit({"type":"final", "text":text, **fields})
 if mode == "error-only":
     emit({"type":"error", "message":"driver setup failed"})
     sys.exit(1)
@@ -113,6 +115,15 @@ if mode == "failed-turn":
     end({"kind":"error", "error":{"code":"SERVER", "message":"request failed"}})
     final("")
     sys.exit(1)
+if mode == "failed-final-error":
+    reason = {"kind":"error", "error":{"code":"SERVER", "message":"request failed"}}
+    end(reason)
+    final("", sessionId=sid, reason=reason)
+    sys.exit(1)
+if mode == "failed-final-completed":
+    end({"kind":"error", "error":{"code":"SERVER", "message":"request failed"}})
+    final("", sessionId=sid, reason={"kind":"completed"})
+    sys.exit(1)
 if mode == "multi-turn":
     emit({"type":"text", "text":"done"})
     end(); start(1)
@@ -133,7 +144,19 @@ else:
 end()
 if mode == "no-final":
     sys.exit(0)
-final("\ud800" if mode == "surrogate-final" else "different" if mode == "mismatched-final" else answer)
+final_fields = {}
+if mode == "new-final":
+    final_fields = {"sessionId": sid, "reason": {"kind": "completed"}}
+elif mode == "final-session-mismatch":
+    final_fields = {"sessionId": "different-session", "reason": {"kind": "completed"}}
+elif mode == "final-session-invalid":
+    final_fields = {"sessionId": "", "reason": {"kind": "completed"}}
+elif mode == "final-reason-kind-mismatch":
+    final_fields = {"sessionId": sid, "reason": {"kind": "aborted", "reason": {"kind": "user"}}}
+elif mode == "final-reason-malformed":
+    final_fields = {"sessionId": sid, "reason": {"kind": "aborted"}}
+final("\ud800" if mode == "surrogate-final" else "different" if mode == "mismatched-final" else answer,
+      **final_fields)
 if mode == "duplicate-final":
     final()
 if mode == "event-after-final":
@@ -275,6 +298,35 @@ class SimulatedWrapperTests(unittest.TestCase):
                 value = self.invoke(mode, expected=code)
                 self.assertFalse(value["harness_completed"])
                 self.assertIsNotNone(value["error"])
+
+    def test_current_final_fields_and_old_stream_compatibility(self):
+        current = self.invoke("new-final")
+        self.assertTrue(current["harness_completed"])
+        self.assertIsNone(current["error"])
+        old = self.invoke("normal")
+        self.assertTrue(old["harness_completed"])
+        self.assertIsNone(old["error"])
+
+    def test_final_field_mismatch_and_malformed_reason_fail_protocol(self):
+        for mode, code in (
+                ("final-session-mismatch", "SESSION_ID_MISMATCH"),
+                ("final-session-invalid", "SESSION_ID_INVALID"),
+                ("final-reason-kind-mismatch", "TURN_REASON_MISMATCH"),
+                ("final-reason-malformed", "TURN_REASON_INVALID")):
+            with self.subTest(mode=mode):
+                value = self.invoke(mode, expected=5)
+                self.assertFalse(value["harness_completed"])
+                self.assertEqual(value["error"]["category"], "protocol")
+                self.assertEqual(value["error"]["code"], code)
+
+    def test_failed_turn_cannot_be_rewritten_by_final_fields(self):
+        matching = self.invoke("failed-final-error", expected=8)
+        self.assertFalse(matching["harness_completed"])
+        self.assertEqual(matching["turn_end"]["reason"]["kind"], "error")
+        mismatched = self.invoke("failed-final-completed", expected=5)
+        self.assertFalse(mismatched["harness_completed"])
+        self.assertEqual(mismatched["turn_end"]["reason"]["kind"], "error")
+        self.assertEqual(mismatched["error"]["code"], "TURN_REASON_MISMATCH")
 
     def test_malformed_incomplete_and_out_of_order_streams(self):
         for mode in ("invalid-json", "invalid-utf8", "duplicate-session", "final-before-end",
@@ -464,6 +516,175 @@ class SimulatedWrapperTests(unittest.TestCase):
             self.assertEqual(directory.stat().st_mode & 0o077, 0)
             for path in directory.rglob("*"):
                 self.assertEqual(path.stat().st_mode & 0o077, 0, str(path))
+
+
+_OMIT = object()
+
+
+class ProtocolParserTests(unittest.TestCase):
+    """Direct final-field checks; no Harness process and no model API."""
+
+    def stream(self, durable_reason, *, final_reason=_OMIT,
+               final_session_id=_OMIT, final_text="done"):
+        parser = run_dsh.ProtocolParser(None, None)
+        for event in (
+                {"type":"session", "sessionId":"session-1", "cwd":os.getcwd()},
+                {"type":"status", "phase":"turn_start", "turn":0},
+                {"type":"text", "text":final_text},
+                {"type":"status", "phase":"turn_end", "turn":0, "reason":durable_reason}):
+            parser.feed(json.dumps(event))
+        final_event = {"type":"final", "text":final_text}
+        if final_reason is not _OMIT:
+            final_event["reason"] = final_reason
+        if final_session_id is not _OMIT:
+            final_event["sessionId"] = final_session_id
+        parser.feed(json.dumps(final_event))
+        return parser
+
+    def test_every_installed_reason_variant_is_accepted(self):
+        reasons = (
+            {"kind": "completed"},
+            {"kind": "blocked"},
+            {"kind": "max-tokens"},
+            {"kind": "interrupted"},
+            {"kind": "forked"},
+            {"kind": "aborted", "reason": {"kind": "user"}},
+            {"kind": "aborted", "reason": {"kind": "parent"}},
+            {"kind": "aborted", "reason": {"kind": "hook", "reason": "private detail"}},
+            {"kind": "aborted", "reason": {"kind": "disposed"}},
+            {"kind": "aborted", "reason": {"kind": "legacy"}},
+            {"kind": "error", "error": {"message": "private detail", "code": "SERVER"}},
+            {"kind": "error", "error": {"message": "private detail", "code": "UNKNOWN",
+                                        "status": 500, "providerRetryAfterMs": 1250,
+                                        "requestId": "req-1", "offloadImages": 2}},
+        )
+        for reason in reasons:
+            with self.subTest(kind=reason["kind"],
+                              detail=reason.get("reason", reason.get("error"))):
+                parser = self.stream(reason, final_reason=reason,
+                                     final_session_id="session-1")
+                self.assertIsNone(parser.error, parser.error)
+                if reason["kind"] == "completed":
+                    self.assertIsNone(parser.finish(0))
+                else:
+                    self.assertIsNotNone(parser.finish(1))
+
+    def test_malformed_final_reason_structures_are_rejected(self):
+        aborted = {"kind": "aborted", "reason": {"kind": "user"}}
+        failed = {"kind": "error", "error": {"message": "durable", "code": "SERVER"}}
+        cases = (
+            ({"kind": "completed"}, None),
+            ({"kind": "completed"}, "completed"),
+            ({"kind": "completed"}, []),
+            ({"kind": "completed"}, {"kind": []}),
+            ({"kind": "completed"}, {"kind": "bogus"}),
+            ({"kind": "completed"}, {"kind": "cancelled"}),
+            ({"kind": "completed"}, {"kind": "stopped"}),
+            (aborted, {"kind": "aborted"}),
+            (aborted, {"kind": "aborted", "reason": "user"}),
+            (aborted, {"kind": "aborted", "reason": {"kind": "unknown"}}),
+            (aborted, {"kind": "aborted", "reason": {"kind": "hook"}}),
+            (aborted, {"kind": "aborted", "reason": {"kind": "hook", "reason": 5}}),
+            (failed, {"kind": "error"}),
+            (failed, {"kind": "error", "error": None}),
+            (failed, {"kind": "error", "error": {}}),
+            (failed, {"kind": "error", "error": {"message": "private"}}),
+            (failed, {"kind": "error", "error": {"code": "SERVER"}}),
+            (failed, {"kind": "error", "error": {"message": 1, "code": "SERVER"}}),
+            (failed, {"kind": "error", "error": {"message": "private", "code": 1}}),
+            (failed, {"kind": "error", "error": {"message": "private", "code": "SERVER",
+                                                 "status": "500"}}),
+            (failed, {"kind": "error", "error": {"message": "private", "code": "SERVER",
+                                                 "providerRetryAfterMs": True}}),
+            (failed, {"kind": "error", "error": {"message": "private", "code": "SERVER",
+                                                 "requestId": 5}}),
+            (failed, {"kind": "error", "error": {"message": "private", "code": "SERVER",
+                                                 "offloadImages": "2"}}),
+        )
+        for durable, final_reason in cases:
+            with self.subTest(final_reason=final_reason):
+                parser = self.stream(durable, final_reason=final_reason,
+                                     final_session_id="session-1")
+                self.assertIsNotNone(parser.error)
+                self.assertEqual(parser.error["category"], "protocol")
+                self.assertEqual(parser.error["code"], "TURN_REASON_INVALID")
+
+    def test_final_reason_kind_must_match_durable_turn_end(self):
+        cases = (
+            ({"kind": "completed"},
+             {"kind": "aborted", "reason": {"kind": "user"}}),
+            ({"kind": "aborted", "reason": {"kind": "user"}},
+             {"kind": "completed"}),
+            ({"kind": "error", "error": {"message": "private", "code": "SERVER"}},
+             {"kind": "max-tokens"}),
+        )
+        for durable, final_reason in cases:
+            with self.subTest(durable=durable, final=final_reason):
+                parser = self.stream(durable, final_reason=final_reason,
+                                     final_session_id="session-1")
+                self.assertIsNotNone(parser.error)
+                self.assertEqual(parser.error["category"], "protocol")
+                self.assertEqual(parser.error["code"], "TURN_REASON_MISMATCH")
+                self.assertEqual(parser.turn_end["reason"]["kind"], durable["kind"])
+                self.assertIsNotNone(parser.finish(1))
+
+    def test_failed_turn_remains_failed_with_matching_final_reason(self):
+        failures = (
+            {"kind": "error", "error": {"message": "private", "code": "SERVER"}},
+            {"kind": "aborted", "reason": {"kind": "user"}},
+        )
+        for reason in failures:
+            with self.subTest(kind=reason["kind"]):
+                parser = self.stream(reason, final_reason=reason,
+                                     final_session_id="session-1")
+                self.assertIsNone(parser.error, parser.error)
+                self.assertEqual(parser.turn_end["reason"]["kind"], reason["kind"])
+                self.assertIsNotNone(parser.turn_error)
+                # A matching final must not make the failed turn successful,
+                # even if the process were to exit zero.
+                self.assertIsNotNone(parser.finish(0))
+
+    def test_final_does_not_compare_raw_error_text(self):
+        durable = {"kind": "error", "error": {"message": "truncated prefix ...",
+                                               "code": "SERVER", "status": 500}}
+        final_reason = {"kind": "error", "error": {
+            "message": "full private provider text that is not compared",
+            "code": "SERVER", "status": 500}}
+        parser = self.stream(durable, final_reason=final_reason,
+                             final_session_id="session-1")
+        self.assertIsNone(parser.error, parser.error)
+        self.assertEqual(parser.turn_end["reason"]["kind"], "error")
+        self.assertIsNotNone(parser.finish(1))
+
+    def test_final_session_identity_and_optional_field_presence(self):
+        parser = self.stream({"kind": "completed"}, final_session_id="session-1")
+        self.assertIsNone(parser.error, parser.error)
+
+        for invalid in ("", "   ", 42, None, "\ud800", "bad\x00id"):
+            with self.subTest(invalid=invalid):
+                parser = self.stream({"kind": "completed"},
+                                     final_session_id=invalid)
+                self.assertIsNotNone(parser.error)
+                self.assertEqual(parser.error["code"], "SESSION_ID_INVALID")
+
+        parser = self.stream({"kind": "completed"},
+                             final_session_id="other-session")
+        self.assertEqual(parser.error["code"], "SESSION_ID_MISMATCH")
+
+        # Old finals omitted both fields. Each new field is independently
+        # optional so a field-absent or partially field-populated stream still
+        # parses without weakening any present-field validation.
+        absent = self.stream({"kind": "completed"})
+        self.assertIsNone(absent.error, absent.error)
+        self.assertIsNone(absent.finish(0))
+        session_only = self.stream({"kind": "completed"},
+                                   final_session_id="session-1")
+        self.assertIsNone(session_only.error, session_only.error)
+        self.assertIsNone(session_only.finish(0))
+        reason_only = self.stream({"kind": "completed"},
+                                  final_reason={"kind": "completed"})
+        self.assertIsNone(reason_only.error, reason_only.error)
+        self.assertIsNone(reason_only.finish(0))
 
 
 @unittest.skipUnless(OFFICIAL_CONFIG, "pass --official-config or set CODEX_DSH_OFFICIAL_CONFIG for installed Harness configuration-only checks")

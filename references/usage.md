@@ -16,6 +16,9 @@ directory；配置目录默认是 `Path.home()/.dsh-codex`。本文用 `$HOME` �
 - 支持 Linux/POSIX、Python 3.10+ 和已安装的 Node 22.19+。Windows 上运行器明确
   返回 `PLATFORM_NOT_VERIFIED`；macOS 未验证。安装器只支持 Linux/POSIX。
 
+当前 Codex/DSH 版本边界、终端事件兼容规则和升级验证见
+[兼容性验证](compatibility.md)。
+
 安装、更新、迁移和可选全局路由的准确命令见仓库 [README](../README.md)。日常执行
 不需要重新运行安装器，也不要重新初始化已有 profile。
 

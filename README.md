@@ -5,14 +5,15 @@ headless process through an ordinary Codex subagent launcher. The main agent own
 the task boundary and independently verifies the result; the launcher only starts
 the process and returns structured evidence.
 
-Version: **v0.2.0**. Ordinary runs have no default total deadline. Quiet periods
+Version: **v0.2.1**. Ordinary runs have no default total deadline. Quiet periods
 produce observations; explicit budgets, cancellation and confirmed execution errors
 have separate outcomes.
 
-This release adds owned-run preparation, explicit main-agent closeout, and seven-day
-diagnostic retention. Evidence and session history remain protected. See the
-[lifecycle guide](references/artifact-lifecycle.md) and
-[acceptance record](docs/testing/artifact-lifecycle-acceptance.md).
+This release validates DSH terminal session identity and turn-reason metadata while
+retaining older event streams. Compatibility was verified with Codex CLI 0.166.0
+and DSH 0.2.2-rc.1. See the [compatibility guide](references/compatibility.md) and
+[acceptance record](docs/testing/compatibility-2026-11-05.md). Owned-run closeout
+and evidence retention remain described in the [lifecycle guide](references/artifact-lifecycle.md).
 
 ## What it provides
 
@@ -38,7 +39,8 @@ skill destination contains a `.env` file, it refuses to copy it. Move that file 
 |---|---|
 | Linux/POSIX, Python 3.10+ | Supported and tested with the offline installer suite |
 | Node 22.19+ | Required by the supported headless launcher; the installer validates it |
-| `@deepseek-ai/dsh` 0.2.1-rc.3 | Used for real lifecycle return-value/session validation; see the acceptance record for scope. The installer never installs or upgrades it |
+| Codex CLI 0.166.0 | Current stable compatibility target; launcher settings inherit Codex defaults |
+| `@deepseek-ai/dsh` 0.2.2-rc.1 | Current candidate compatibility target; see [compatibility checks](references/compatibility.md) for evidence and limits. The installer never installs or upgrades it |
 | Windows | Not supported: the current wrapper refuses execution and process-tree cleanup is unverified |
 | macOS | Not verified |
 
@@ -49,21 +51,31 @@ version.
 
 ## Install
 
+For an existing Codex-private installation, retain its destination explicitly:
+
+```bash
+python3 scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex" --enable-global-routing
+```
+
 The installer performs no network access. The commands below are the only download
 steps, so review and run them yourself. Replace the repository URL with the canonical
 release URL if you use a fork or mirror.
 
 ```bash
-git clone --branch v0.2.0 --depth 1 https://github.com/kl3574/codex-subagents-dsh.git
+git clone --branch v0.2.1 --depth 1 https://github.com/kl3574/codex-subagents-dsh.git
 cd codex-subagents-dsh
-python3 scripts/install.py --migrate-progress
+python3 scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex"
 ```
 
 `--migrate-progress` is required when an existing `bridge.json` uses schema 1. It
 backs up the old bridge, removes the old default 300-second hard deadline, preserves
 other values, and writes schema 2. Fresh installations do not need it.
 
-Custom locations:
+For an explicitly shared installation (the installer's historical default):
 
 ```bash
 python3 scripts/install.py \
@@ -75,6 +87,8 @@ Pass an explicit Node/package entry when discovery cannot find one:
 
 ```bash
 python3 scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex" \
   --dsh-command-json '["/absolute/path/to/node","/absolute/path/to/@deepseek-ai/dsh/lib/bin.js"]'
 ```
 
@@ -85,8 +99,10 @@ Updating an existing installation is transactional:
 
 ```bash
 git -C codex-subagents-dsh fetch --tags
-git -C codex-subagents-dsh checkout v0.2.0
-python3 codex-subagents-dsh/scripts/install.py --migrate-progress
+git -C codex-subagents-dsh checkout v0.2.1
+python3 codex-subagents-dsh/scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex"
 ```
 
 If the installer reports that a managed file was modified, review the reported paths
@@ -98,7 +114,9 @@ you review the conflict list.
 ### Optional global routing
 
 ```bash
-python3 scripts/install.py --enable-global-routing
+python3 scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex" --enable-global-routing
 ```
 
 This updates the managed block in `~/.codex/AGENTS.md` and the
@@ -120,7 +138,9 @@ an explicit migration command. To replace their routing instructions and remove
 their native model pins after reviewing the existing roles, use:
 
 ```bash
-python3 scripts/install.py --enable-global-routing --adopt-existing-launchers
+python3 scripts/install.py \
+  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
+  --config-home "$HOME/.dsh-codex" --enable-global-routing --adopt-existing-launchers
 ```
 
 This adopts only `default`, `explorer`, and `worker`; their original files are
@@ -169,14 +189,14 @@ python3 scripts/test_install.py -v
 Readiness checks do not call a model:
 
 ```bash
-python3 "$HOME/.agents/skills/codex-subagents-dsh/scripts/doctor.py" \
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts/doctor.py" \
   --config "$HOME/.dsh-codex/bridge.json" --cwd "$PWD"
 ```
 
 The wrapper boundary suite includes an optional official `--dump-config` lane:
 
 ```bash
-python3 "$HOME/.agents/skills/codex-subagents-dsh/scripts/test_run_dsh.py" \
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts/test_run_dsh.py" \
   --official-config "$HOME/.dsh-codex/bridge.json" -v
 ```
 
@@ -196,10 +216,10 @@ The full operating guide, progress semantics, error codes, and recovery rules ar
 the returned `run_dir` in the execution command:
 
 ```bash
-python3 "$HOME/.agents/skills/codex-subagents-dsh/scripts/manage_dsh.py" prepare \
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts/manage_dsh.py" prepare \
   --config "$HOME/.dsh-codex/bridge.json" --cwd /absolute/task/workspace
 
-python3 "$HOME/.agents/skills/codex-subagents-dsh/scripts/run_dsh.py" \
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts/run_dsh.py" \
   --config "$HOME/.dsh-codex/bridge.json" \
   --cwd /absolute/task/workspace \
   --run-dir /absolute/owned/run \
