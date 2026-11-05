@@ -7,6 +7,8 @@ description: 把明确、限定范围的子任务通过普通 Codex subagent 交
 
 主 agent 定义任务、权限和验收；普通 subagent 只启动本技能的
 `scripts/run_dsh.py` 并回传结果。Harness 拥有自己的模型、上下文、工具和 session。
+所有角色、技能和插件的 subagent 委派统一使用 DSH **DeepSeek-V4.1-Flash Max**；
+原生 launcher 仅负责启动、观察和回传，不直接执行目标任务。
 完整操作、进度/错误语义和恢复规则见 [references/usage.md](references/usage.md)。
 
 ## 安装与兼容性维护
@@ -21,8 +23,10 @@ profile、模型和有序 patches。升级校验与当前版本边界见
 
 1. 明确任务、绝对 cwd、允许的操作、验收条件，以及可选的 profile、按序 patch、
    session_id、timeout 和状态文件。默认配置 `~/.dsh-codex/bridge.json`，profile
-   `codex-dsh`，模型 `deepseek-official / deepseek-flash / max`，
-   `default_patches=[]`。
+   `codex-dsh`，模型 `deepseek-official / deepseek-flash / max`
+   （DeepSeek-V4.1-Flash Max），
+   `default_patches=[]`。首次派发或配置/patch 变化后，用 doctor 的合成结果核对
+   实际选择；不匹配时报告，除非用户明确另行指定，否则不切换模型。
 2. 检查当前会话真实提供的原生 subagent 工具 schema；使用普通 launcher，支持
    `fork_turns="none"` 时使用它。工具名/字段变化时按实际 schema 调整，不依赖自定义
    角色。原生启动器使用 Codex 解析后的默认模型与推理设置，不固定模型名称；

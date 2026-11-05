@@ -1,14 +1,18 @@
 <!-- codex-subagents-dsh:begin (managed block; edit outside these markers) -->
-## Default delegation routing: DeepSeek Harness
+## Subagent routing: DSH DeepSeek-V4.1-Flash Max
 
-For scoped work that benefits from delegation, use `codex-subagents-dsh`. The main agent
+Every subagent task, across built-in/custom roles, skills, plugins and project workflows,
+must run through `codex-subagents-dsh` on DSH DeepSeek-V4.1-Flash Max. The main agent
 defines the task, permissions, cwd, acceptance criteria, and independently verifies the result.
 
 - Read `{{SKILL_MD}}` before delegating. The launcher runs `{{RUN_DSH}}`.
 - Bridge config: `{{BRIDGE_JSON}}`. The defaults are profile `codex-dsh`,
-  `deepseek-official / deepseek-flash / max`, and `default_patches=[]`; use the
-  actual bridge values when they differ. Change execution mode, profile or patches
-  for a task only when the user explicitly requests it.
+  `deepseek-official / deepseek-flash / max` (DeepSeek-V4.1-Flash Max), and
+  `default_patches=[]`. Verify the effective profile/patch selection before delegation;
+  report a mismatch rather than silently selecting another model. Change this route,
+  execution mode, profile or patches only when the user explicitly requests it.
+- Specialized role names describe the Harness task; pass their instructions to an ordinary
+  launcher instead of invoking a role that executes work natively.
 - Native launchers inherit Codex's resolved model settings; the Harness profile selects
   the actual task model. If a native model is rejected before Harness starts, report
   that startup failure separately and inspect the launcher or global defaults.

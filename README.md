@@ -5,12 +5,19 @@ headless process through an ordinary Codex subagent launcher. The main agent own
 the task boundary and independently verifies the result; the launcher only starts
 the process and returns structured evidence.
 
-Version: **v0.2.1**. Ordinary runs have no default total deadline. Quiet periods
+Version: **v0.2.2**. Ordinary runs have no default total deadline. Quiet periods
 produce observations; explicit budgets, cancellation and confirmed execution errors
 have separate outcomes.
 
-This release validates DSH terminal session identity and turn-reason metadata while
-retaining older event streams. Compatibility was verified with Codex CLI 0.166.0
+This release routes every subagent role through DSH **DeepSeek-V4.1-Flash Max**
+(`deepseek-official / deepseek-flash / max`), including specialized roles named by
+skills, plugins and project workflows. Ordinary native launchers only start and
+observe Harness; they do not execute the target task. Check the composed profile
+and patches before delegation and report mismatches instead of silently switching
+models. Existing profiles remain user-owned and are not rewritten by installation.
+The package updates its own skill, global routing block and launcher templates;
+separately installed skills retain their own files. Terminal-metadata validation
+from v0.2.1 is retained. Compatibility was verified with Codex CLI 0.166.0
 and DSH 0.2.2-rc.1. See the [compatibility guide](references/compatibility.md) and
 [acceptance record](docs/testing/compatibility-2026-11-05.md). Owned-run closeout
 and evidence retention remain described in the [lifecycle guide](references/artifact-lifecycle.md).
@@ -22,7 +29,8 @@ and evidence retention remain described in the [lifecycle guide](references/arti
   (`scripts/doctor.py`).
 - Two independent headless profiles, `codex-dsh` and `codex-dsh-review`, initialized
   from the **real installed `@deepseek-ai/dsh` headless template** only when missing.
-- Default model selection: `deepseek-official / deepseek-flash / max`, with
+- All subagent roles use DSH DeepSeek-V4.1-Flash Max unless the user explicitly
+  chooses another route: `deepseek-official / deepseek-flash / max`, with
   `default_patches=[]`.
 - A preserve-first installer with source hashes, private receipts, backups, and
   explicit update/migration gates.
@@ -64,7 +72,7 @@ steps, so review and run them yourself. Replace the repository URL with the cano
 release URL if you use a fork or mirror.
 
 ```bash
-git clone --branch v0.2.1 --depth 1 https://github.com/kl3574/codex-subagents-dsh.git
+git clone --branch v0.2.2 --depth 1 https://github.com/kl3574/codex-subagents-dsh.git
 cd codex-subagents-dsh
 python3 scripts/install.py \
   --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
@@ -99,7 +107,7 @@ Updating an existing installation is transactional:
 
 ```bash
 git -C codex-subagents-dsh fetch --tags
-git -C codex-subagents-dsh checkout v0.2.1
+git -C codex-subagents-dsh checkout v0.2.2
 python3 codex-subagents-dsh/scripts/install.py \
   --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
   --config-home "$HOME/.dsh-codex"

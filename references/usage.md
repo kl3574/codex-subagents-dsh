@@ -12,7 +12,7 @@ directory；配置目录默认是 `Path.home()/.dsh-codex`。本文用 `$HOME` �
   `backups/`、`install-receipt.json`。运行器只为子进程设置 `DSH_HOME`，不修改
   Codex 的全局配置、shell rc 或日常 `~/.dsh`。
 - 默认 profile：`codex-dsh`；审查 profile：`codex-dsh-review`。两者都由官方
-  headless 模板初始化，模型选择均为 `deepseek-official / deepseek-flash / max`。
+  headless 模板初始化，模型选择均为 `deepseek-official / deepseek-flash / max`（DeepSeek-V4.1-Flash Max）。
 - 支持 Linux/POSIX、Python 3.10+ 和已安装的 Node 22.19+。Windows 上运行器明确
   返回 `PLATFORM_NOT_VERIFIED`；macOS 未验证。安装器只支持 Linux/POSIX。
 
