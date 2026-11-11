@@ -17,21 +17,14 @@ directory；配置目录默认是 `Path.home()/.dsh-codex`。本文用 `$HOME` �
   返回 `PLATFORM_NOT_VERIFIED`；macOS 未验证。安装器只支持 Linux/POSIX。
 
 当前 Codex/DSH 版本边界、终端事件兼容规则和升级验证见
-[兼容性验证](compatibility.md)。
+[升级适配清单](upgrade-checklist.md)。
 
 安装、更新、迁移和可选全局路由的准确命令见仓库 [README](../README.md)。日常执行
 不需要重新运行安装器，也不要重新初始化已有 profile。
 
-启用全局路由时，v0.1.1 会从受管原生启动器移除根级 `model`、
-`model_reasoning_effort`、`service_tier`，让它使用 Codex 解析后的默认值。
-原生模型选择依次来自显式 spawn 参数、全局 `[agents]` 默认、父会话；实际
-Harness 任务仍使用上面的 DeepSeek profile。已有未受管自定义角色默认保留；
-检查原文件后，可用 `--enable-global-routing --adopt-existing-launchers` 显式
-备份并迁移 `default`、`explorer`、`worker`。重复运行保持幂等。
-
-原生启动器的模型被账户拒绝时，Harness 尚未启动。先检查原生角色、全局
-`[agents]` 默认、项目级角色或本次 spawn 覆盖；不要把该错误报成 DeepSeek API
-失败，也不要通过自动重放业务请求来处理。
+原生角色的模型继承、旧 pin 迁移和未受管角色采用规则见
+[README 的全局路由说明](../README.md#global-routing-and-model-inheritance)。
+原生模型启动失败发生在 Harness 之前，不能当作 DeepSeek API 失败重试。
 
 ## 2. bridge schema 2
 
@@ -314,25 +307,9 @@ python3 <skill-dir>/scripts/doctor.py \
 
 ## 11. 测试与验收状态
 
-无需 `dsh`、网络或模型的安装器隔离测试：
-
-```bash
-python3 <skill-dir>/scripts/test_install.py -v
-```
-
-wrapper 边界测试（可选官方 `--dump-config` 组合检查，仍不发模型请求）：
-
-```bash
-python3 <skill-dir>/scripts/test_run_dsh.py -v
-python3 <skill-dir>/scripts/test_run_dsh.py \
-  --official-config "$HOME/.dsh-codex/bridge.json" -v
-```
-
-`--dump-config` 只证明配置组合，不证明 provider/model/effort 已由服务器接收。
-v0.1.0 发布前另通过原生 Codex 启动器验证真实 DeepSeek 普通任务、同 session 后续任务、
-静默告警后继续完成、运行状态查询与主动取消；主 agent 独立核对产物哈希及清理结果。
-日志耗尽、协议破损和 final 后悬挂由隔离模拟测试覆盖，不声称已在真实 API 中诱发。
-离线测试、配置检查和真实 API 验收证据分别报告。
+执行命令、契约定位和证据分层统一见[升级适配清单](upgrade-checklist.md)。
+日期化验收记录位于源码仓库 `docs/testing/`；只将该记录实际执行的检查计为通过。
+配置合成、离线模拟、真实模型执行和主 agent 任务验收分别报告。
 
 ## 12. 官方依据
 

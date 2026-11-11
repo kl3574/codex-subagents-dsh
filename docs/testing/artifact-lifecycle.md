@@ -2,7 +2,8 @@
 
 Status: accepted by the user on 2026-10-24 (Q5). ADR-0001 records the accepted
 ownership, closeout, recovery, and opportunistic collection policy (Q1-Q4).
-Acceptance evidence will be recorded separately as implementation proceeds.
+This is the historical test design; implemented results are in
+[the acceptance record](artifact-lifecycle-acceptance.md).
 
 Baseline: `a924afd53ba523da238757c6274e2f2f853ca1fb` (v0.1.1).
 
@@ -11,7 +12,7 @@ Baseline: `a924afd53ba523da238757c6274e2f2f853ca1fb` (v0.1.1).
 | Boundary | Observable evidence | What it does not prove |
 | --- | --- | --- |
 | Execution CLI (`run_dsh.py`) | Exit code, one JSON result, run identity, file effects, unchanged borrowed input, compatibility of existing result fields | Whether a model's answer is correct or the main agent has accepted it |
-| Management CLI (`manage_dsh.py`, proposed closeout/retention operations) | Preview without writes; permitted deletion and retained-path reasons; refusal on live/unknown/replaced targets; repeat-operation behavior | Protection against a privileged adversary controlling the entire machine |
+| Management CLI (`manage_dsh.py`, closeout/retention operations) | Preview without writes; permitted deletion and retained-path reasons; refusal on live/unknown/replaced targets; repeat-operation behavior | Protection against a privileged adversary controlling the entire machine |
 | Installer CLI (`install.py`) | Fresh installation and upgrade in temporary destinations; installed entrypoints, receipts, preserved configuration and v0.1.1 launcher inheritance | Real account/model availability or task acceptance |
 | One native Codex-to-Harness smoke flow | Real launch, result readback, main-agent acceptance, closeout, and a same-session follow-up with protected output still present | Exhaustive failure/race coverage or non-Linux platform acceptance |
 
@@ -52,6 +53,6 @@ Baseline: `a924afd53ba523da238757c6274e2f2f853ca1fb` (v0.1.1).
    the feature itself performs no historical garbage collection.
 
 The retention clock starts at explicit closeout, as accepted in ADR-0001.
-Production command names and option schema remain implementation choices. Real-provider
+Current command names and options are documented in `references/artifact-lifecycle.md`. Real-provider
 validation stays separate from the offline suite; a timeout is reported without
 automatically replaying the model request.

@@ -1,6 +1,8 @@
-# Task artifacts and closeout
+# Task artifacts and closeout — historical retrospective
 
 Baseline: `a924afd53ba523da238757c6274e2f2f853ca1fb` (v0.1.1).
+The findings below describe that baseline. Later implementation and validation are in
+[the acceptance record](../testing/artifact-lifecycle-acceptance.md).
 Sources: the maintenance conversation, `scripts/run_dsh.py`,
 `scripts/manage_dsh.py`, `scripts/supervision.py`, and the existing CLI tests.
 
