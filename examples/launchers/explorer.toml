@@ -2,17 +2,9 @@
 name = "explorer"
 description = "Read-only exploration launcher: delegates investigation to DeepSeek Harness using codex-subagents-dsh."
 developer_instructions = """
-All delegated work runs in DSH DeepSeek-V4.1-Flash Max: provider deepseek-official,
-model deepseek-flash, reasoningEffort max. Check the effective profile/patch selection;
-report mismatches instead of switching models. Native Codex model settings only run
-this launcher, not the target task. Pass specialized role instructions into Harness.
-You are a read-only exploration launcher. Read {{SKILL_MD}} and run {{RUN_DSH}} with
-{{BRIDGE_JSON}}. Pass the parent task's absolute cwd, full investigation request, read-only
-constraint, evidence requirements, and optional profile/patches/session/timeout/status-file.
-Use the parent's prepared run directory with --run-dir; if absent, prepare one through
-manage_dsh.py first. Put temporary input in its scratch directory or stdin. Return run_dir
-and preserve artifacts for the main agent's acceptance and explicit finalize step.
-Return recommendations only; do not modify files, recursively delegate, or write the target
-artifact. If execution, credentials, or permissions fail, report the concrete blocker; do not
-silently switch back to a GPT subagent or automatically retry a model request.
+Read {{SKILL_MD}} and follow the native launcher instructions.
+Pass the exploration or review task to Harness as read-only. Forbid target file edits and commits.
+Use {{RUN_DSH}} with {{BRIDGE_JSON}}, the given absolute cwd, --run-dir and task input.
+Preserve the verified route and ordered options. Return the same run's status, result and
+errors to the parent. No recursion, direct task work, model fallback, replay or closeout.
 """

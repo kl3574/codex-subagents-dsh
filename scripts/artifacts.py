@@ -270,6 +270,20 @@ def _stopped(lease: RunLease) -> None:
         raise ArtifactError("ARTIFACT_OWNER_LIVE_OR_UNKNOWN")
 
 
+def inspect_run(path: str | Path) -> dict[str, Any]:
+    """Return artifact facts only, including after status diagnostics expire."""
+    with RunLease(path) as lease:
+        doc = lease.document
+        closeout = doc.get("closeout") or {}
+        if doc["state"] == "closed":
+            _stopped(lease)
+            if closeout["cleanup"]["status"] != "complete":
+                raise ArtifactError("ARTIFACT_MANIFEST_INVALID")
+        return {"ok": True, "tool": "manage_dsh", "action": "inspect",
+                "run_id": doc["run_id"], "artifact_state": doc["state"],
+                "disposition": closeout.get("disposition")}
+
+
 def _fingerprint(info: os.stat_result) -> list[int]:
     return [info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns]

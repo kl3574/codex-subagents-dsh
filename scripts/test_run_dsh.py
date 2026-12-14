@@ -2,7 +2,7 @@
 """Reproducible boundary tests. Fake Harness tests never call a model API.
 
 Use --official-config PATH to additionally exercise the installed official
-Harness config composer. That lane only runs --dump-config, never a task.
+Harness config composer and JSON projector with synthetic events, never a model.
 """
 
 import argparse
@@ -211,6 +211,23 @@ class SimulatedWrapperTests(unittest.TestCase):
 
     def write_config(self):
         self.config.write_text(json.dumps(self.settings), encoding="utf-8")
+
+    def test_incompatible_bridge_node_rejected_before_submitting_task(self):
+        package = self.root / "dsh"
+        (package / "lib").mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({
+            "name": "@deepseek-ai/dsh", "engines": {"node": "^24.22.3 || >=26.13.1"}}))
+        entry = package / "lib/bin.js"
+        entry.write_text("")
+        node = self.root / "node-22"
+        node.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo v22.22.1; '
+                        'else touch submitted; exit 3; fi\n')
+        node.chmod(0o700)
+        self.settings["dsh_command"] = [str(node), str(entry)]
+        self.write_config()
+        result = self.invoke(expected=2)
+        self.assertEqual(result["error"]["code"], "NODE_ENGINE_MISMATCH")
+        self.assertFalse((self.cwd / "submitted").exists())
 
     def invoke(self, mode="normal", extra=(), task=None, stdin=False, expected=0):
         text = json.dumps(task or {"mode": mode}, ensure_ascii=False)
@@ -687,9 +704,57 @@ class ProtocolParserTests(unittest.TestCase):
         self.assertIsNone(reason_only.finish(0))
 
 
-@unittest.skipUnless(OFFICIAL_CONFIG, "pass --official-config or set CODEX_DSH_OFFICIAL_CONFIG for installed Harness configuration-only checks")
+@unittest.skipUnless(OFFICIAL_CONFIG, "set CODEX_DSH_OFFICIAL_CONFIG for installed Harness checks")
 class OfficialCompositionTests(unittest.TestCase):
-    """Real official composer; no API task and no production profile edits."""
+    """Run installed components with synthetic inputs, without a provider request."""
+
+    def test_installed_json_projector_feeds_wrapper(self):
+        settings = json.loads(Path(OFFICIAL_CONFIG).read_text(encoding="utf-8"))
+        node, entry = settings["dsh_command"]
+        # Resolve relative to the chosen CLI, including a hoisted npm install.
+        script = r"""
+import { createRequire } from 'node:module'
+import { readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const manifest = createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-headless/package.json')
+const lib = join(dirname(manifest), 'lib')
+const chunks = readdirSync(lib).filter(file => /^json-stream-.*\.js$/.test(file))
+if (chunks.length !== 1) throw new Error('Check the installed headless JSON projector layout')
+const bundle = await import(pathToFileURL(join(lib, chunks[0])))
+const project = Object.values(bundle).find(fn => fn.name === 'projectJsonRun')
+const agent = {id: 'projector-test', session: {}}
+let listener
+const ctx = {on(name, fn) { listener = fn; return () => {} }}
+const projection = project(ctx, agent, process.stdout)
+const emit = (type, data) => listener(agent.session, {type, data, surfaceOp: 'append'})
+const reason = {kind: 'completed'}
+emit('turn/start', {turn: 0})
+emit('step/start', {turn: 0, step: 0})
+emit('assistant/message', {usage: {inputTokens: 5, outputTokens: 2},
+  message: {content: [{type: 'text', text: 'done'}]}})
+emit('tool/call', {callId: 'sample', name: 'read_file', arguments: '{}'})
+emit('tool/result', {error: {code: 'FIXTURE', message: 'omit-private-data'},
+  message: {toolCallId: 'sample', isError: true, content: [{type: 'text', text: 'omit-tool-output'}]}})
+emit('step/end', {turn: 0, step: 0})
+emit('turn/end', {turn: 0, reason})
+projection.finish('done', reason)
+projection.dispose()
+"""
+        with tempfile.TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                [node, "--input-type=module", "-e", script, entry], cwd=cwd,
+                env={"HOME": cwd, "PATH": os.defpath}, text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr[:500])
+            parser = run_dsh.ProtocolParser("projector-test", cwd)
+            summaries = [parser.feed(line) for line in result.stdout.splitlines()]
+        self.assertIn('"usage"', result.stdout)
+        self.assertIn('omit-private-data', result.stdout)
+        self.assertIsNone(parser.finish(0))
+        self.assertEqual(parser.answer, "done")
+        self.assertEqual([err["tool"] for err in parser.tool_errors], ["read_file"])
+        self.assertNotIn("omit-", json.dumps([summaries, parser.tool_errors]))
+
     def test_real_official_patch_order_and_no_persistence(self):
         settings = json.loads(Path(OFFICIAL_CONFIG).read_text(encoding="utf-8"))
         command = settings["dsh_command"]

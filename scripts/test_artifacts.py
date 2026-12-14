@@ -273,8 +273,30 @@ with patch('os.unlink', failing):
         self.assertEqual(collected["runs"][0]["reason"], "collected")
         self.assertEqual(list(diagnostics.iterdir()), [])
         self.assertEqual(evidence.read_text(), "retain")
+        inspected = self.manage("inspect", "--run-dir", run["run_dir"])
+        self.assertEqual(inspected["artifact_state"], "closed")
+        self.assertEqual(inspected["run_id"], run["run_id"])
+        self.assertEqual(inspected["disposition"], "accepted")
+        self.assertNotIn("state", inspected)  # An artifact receipt is not a live status.
         again = self.manage_at(now + 7 * 86400 + 1, "gc", "--config", str(self.config))
         self.assertEqual(again["runs"][0]["reason"], "already_collected")
+
+    def test_inspect_is_readonly_and_requires_owned_identity(self):
+        run = self.prepare()
+        directory = Path(run["run_dir"])
+        before = {p: p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+        result = self.manage("inspect", "--run-dir", str(directory))
+        self.assertEqual(result["artifact_state"], "prepared")
+        self.assertIsNone(result["disposition"])
+        self.assertEqual(before, {p: p.read_bytes() for p in directory.rglob("*") if p.is_file()})
+        self.assertFalse(self.invoked.exists())
+        alias = directory.with_name("alias")
+        alias.symlink_to(directory, target_is_directory=True)
+        self.assertFalse(self.manage("inspect", "--run-dir", str(alias), expected=2)["ok"])
+        self.manage("finalize", "--run-dir", str(directory), "--disposition", "abandoned")
+        result = self.manage("inspect", "--run-dir", str(directory))
+        self.assertEqual(result["disposition"], "abandoned")
+        self.assertEqual(result["artifact_state"], "closed")
 
     def test_gc_skips_unclosed_protected_busy_unknown_and_unmanaged(self):
         import fcntl
@@ -598,7 +620,8 @@ with patch('os.write', short):
 
     def test_prepare_refuses_insecure_container_without_touching_sessions(self):
         parent = self.home / ".codex-dsh-wrapper"
-        parent.mkdir(mode=0o755)
+        parent.mkdir()
+        parent.chmod(0o755)  # The insecure fixture must survive a restrictive umask.
         sessions = parent / "sessions"
         sessions.mkdir(mode=0o700)
         existing = sessions / "legacy.json"

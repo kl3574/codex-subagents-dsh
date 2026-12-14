@@ -8,13 +8,14 @@ it and performs the graceful shutdown.
 
 Commands:
   manage_dsh.py prepare --config PATH --cwd PATH
+  manage_dsh.py inspect --run-dir PATH
   manage_dsh.py finalize --run-dir PATH --disposition accepted --delivered
   manage_dsh.py gc --config PATH --dry-run
   manage_dsh.py status --status-file PATH
   manage_dsh.py cancel --status-file PATH --reason user_cancelled
 
 Output is one JSON object on one stdout line.  Exit codes:
-  0 = status read / cancel request written (status may still say UNKNOWN)
+  0 = operation succeeded (status may still say UNKNOWN)
   2 = argument/configuration error
   3 = status file missing, malformed, unreadable, or unsafe
   4 = cancel refused because the run is not verified live/fresh (UNKNOWN/terminal)
@@ -58,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     prepare = subparsers.add_parser("prepare", help="create an owned run directory without starting Harness")
     prepare.add_argument("--config", required=True)
     prepare.add_argument("--cwd", required=True)
+    inspect = subparsers.add_parser("inspect", help="verify an artifact receipt without reading task content")
+    inspect.add_argument("--run-dir", required=True)
     finalize = subparsers.add_parser("finalize", help="record main-agent closeout and reclaim owned scratch")
     finalize.add_argument("--run-dir", required=True)
     finalize.add_argument("--disposition", required=True, choices=["accepted", "abandoned"])
@@ -202,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
                 response, code = artifacts.prepare_run(args.config, args.cwd), 0
             except artifacts.ArtifactError as exc:
                 raise ManageError(exc.code, "config") from None
+        elif args.command == "inspect":
+            response, code = artifacts.inspect_run(args.run_dir), 0
         elif args.command == "status":
             response, code = command_status(args)
         elif args.command == "finalize":

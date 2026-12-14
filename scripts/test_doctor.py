@@ -212,6 +212,14 @@ class DoctorReportTests(unittest.TestCase):
         self.assertEqual(report["checks"]["environment"]["credential"]["present"], True)
         self.assertFalse(report["checks"]["environment"]["proxy"]["raw_values_reported"])
 
+    def test_cli_version_output_alone_does_not_prove_node_compatibility(self):
+        (self.base / "package.json").write_text(json.dumps({
+            "name": "@deepseek-ai/dsh", "engines": {"node": "^24.22.3 || >=26.13.1"}}))
+        report = self.run_report(2)
+        self.assertIn("node", report["failures"])
+        self.assertFalse(report["ready_for_model_attempt"])
+        self.assertEqual(report["checks"]["node"]["code"], "NODE_ENGINE_MISMATCH")
+
     def test_schema1_legacy_deadline_is_reported(self):
         report = self.run_report(1)
         supervision = report["supervision"]
@@ -254,7 +262,8 @@ class OfficialEnvironmentLoaderTests(unittest.TestCase):
         cls.bridge = Path(OFFICIAL_CONFIG)
         cls.config = json.loads(cls.bridge.read_text(encoding="utf-8"))
         cls.root = doctor.installation_root(cls.config["dsh_command"])
-        cls.node = shutil.which("node")
+        command = cls.config["dsh_command"]
+        cls.node = command[0] if Path(command[0]).name in ("node", "nodejs") else shutil.which("node")
         if cls.node is None:
             raise unittest.SkipTest("Node executable unavailable for official loader checks")
 

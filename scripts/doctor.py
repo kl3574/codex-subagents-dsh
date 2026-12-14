@@ -22,6 +22,8 @@ import threading
 import time
 
 
+import dsh_runtime
+
 MAX_OUTPUT = 65536
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 SUPERVISION_DEFAULTS = {
@@ -227,17 +229,9 @@ def installation_root(command: list[str]) -> Path:
         candidate = Path(argument)
         if not candidate.is_absolute() or not candidate.is_file():
             continue
-        candidate = candidate.resolve()
-        for parent in list(candidate.parents)[:4]:
-            package = parent / "package.json"
-            if not package.is_file():
-                continue
-            try:
-                metadata = json.loads(package.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if metadata.get("name") == "@deepseek-ai/dsh":
-                return parent
+        root = dsh_runtime.package_root(candidate)
+        if root is not None:
+            return root
     raise CheckError("installed_dsh_package_not_resolved")
 
 
@@ -413,6 +407,13 @@ def run_doctor(arguments: argparse.Namespace) -> dict:
         except CheckError as error:
             checks[name] = {"status": "FAIL", "code": str(error)}
     checks["directories"] = [check_access(path) for path in (cwd, home, log_dir)]
+    required = dsh_runtime.node_range(root)
+    if required is not None and checks["node"]["status"] == "PASS":
+        error = dsh_runtime.engine_error(checks["node"]["version"], required)
+        if error:
+            checks["node"].update(status="FAIL", code=error)
+        else:
+            checks["node"]["engine_compatible"] = True
     # Compose only the selected configuration; no local profile or model names
     # are assumed. A caller that wants extra combinations can pass patches.
     combinations = [("default", default_profile, list(defaults)),

@@ -302,15 +302,88 @@ class InstallerTests(unittest.TestCase):
                                 capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
-        default_dest = self.home / ".agents" / "skills" / "codex-subagents-dsh"
+        default_dest = self.home / ".codex" / "skills" / "codex-subagents-dsh"
         default_config = self.home / ".dsh-codex"
         self.assertEqual(Path(report["dest"]), default_dest)
         self.assertEqual(Path(report["bridge_path"]), default_config / "bridge.json")
         self.assertTrue((default_dest / "SKILL.md").is_file())
         self.assertTrue((default_config / "profiles" / "codex-dsh" / "package.json").is_file())
         self.assertEqual((default_config / "bridge.json").stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.home / ".agents").exists())
+
+    def test_custom_codex_home_contains_skill_routing_and_launchers(self):
+        private = self.home / "custom codex"
+        private.mkdir()
+        (private / "AGENTS.md").write_text("# Personal guidance\n", encoding="utf-8")
+        shared = self.home / ".agents/skills/codex-subagents-dsh"
+        shared.mkdir(parents=True)
+        (shared / "SKILL.md").write_text("another client\n", encoding="utf-8")
+        for _ in range(2):
+            result = subprocess.run(
+                [sys.executable, str(self.source / "scripts/install.py"), "--json",
+                 "--enable-global-routing", *self.command_args()],
+                env={**self.env(), "CODEX_HOME": str(private)}, text=True,
+                capture_output=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+        self.assertEqual(report["global_routing"]["applied"], [])
+        skill = private / "skills/codex-subagents-dsh/SKILL.md"
+        self.assertTrue(skill.is_file())
+        self.assertIn("# Personal guidance", (private / "AGENTS.md").read_text())
+        for role in ("default", "worker", "explorer"):
+            self.assertIn(str(skill), (private / f"agents/{role}.toml").read_text())
+        self.assertEqual((shared / "SKILL.md").read_text(), "another client\n")
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_declared_dsh_node_range_applies_to_pinned_and_discovered_entries(self):
+        package = self.npm_root / "@deepseek-ai/dsh"
+        entry = package / "lib/bin.js"
+        (package / "package.json").write_text(json.dumps({
+            "name": "@deepseek-ai/dsh", "version": "0.3.0-rc.1",
+            "engines": {"node": "^24.22.3 || >=26.13.1"}}))
+        args = ["--dsh-command-json", json.dumps([str(self.node), str(entry)])]
+        (self.bin / "node-version.txt").write_text("v25.1.0\n")
+        _, result = self.run_install(expected=3)
+        self.assertEqual(result["error"]["code"], "NODE_ENGINE_MISMATCH")
+        self.assertFalse(self.config.exists())
+        for version in ("v22.22.1", "v24.22.2", "v25.1.0", "v26.13.0", "v26.13.1-rc.1"):
+            with self.subTest(version=version):
+                (self.bin / "node-version.txt").write_text(version + "\n")
+                _, result = self.run_install(*args, expected=3)
+                self.assertEqual(result["error"]["code"], "NODE_ENGINE_MISMATCH")
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(self.config.exists())
+        for version in ("v24.22.3", "v24.23.0", "v26.13.1", "v27.0.0"):
+            with self.subTest(version=version):
+                (self.bin / "node-version.txt").write_text(version + "\n")
+                self.run_install(*args, expected=0)
+        before = (self.config / "bridge.json").read_bytes()
+        (self.bin / "node-version.txt").write_text("v22.22.1\n")
+        _, result = self.run_install(expected=3)
+        self.assertEqual(result["error"]["code"], "NODE_ENGINE_MISMATCH")
+        self.assertEqual((self.config / "bridge.json").read_bytes(), before)
+
+    def test_other_engine_declarations_do_not_silently_drop_constraints(self):
+        package = self.npm_root / "@deepseek-ai/dsh"
+        (self.bin / "node-version.txt").write_text("v24.9.0\n")
+        for required in ("24.x", ">=24.0.0 || garbage", " ", 24, None):
+            with self.subTest(required=required):
+                (package / "package.json").write_text(json.dumps({
+                    "name": "@deepseek-ai/dsh", "engines": {"node": required}}))
+                _, result = self.run_install(expected=3)
+                self.assertEqual(result["error"]["code"], "NODE_ENGINE_UNSUPPORTED")
+                self.assertFalse(self.dest.exists())
+        (package / "package.json").write_text(json.dumps({
+            "name": "@deepseek-ai/dsh", "engines": {"node": ">=24.9.0"}}))
+        self.run_install(expected=0)
 
     # ------------------------------------------------------------ source update
+    def test_missing_version_is_a_structured_error_before_install(self):
+        (self.source / "VERSION").unlink()
+        _, result = self.run_install(*self.command_args(), expected=5)
+        self.assertEqual(result["error"]["code"], "SOURCE_INCOMPLETE")
+        self.assertFalse(self.dest.exists())
+
     def test_source_update_and_modified_file_requires_update(self):
         self.run_install(*self.command_args(), expected=0)
         source_skill = self.source / "SKILL.md"

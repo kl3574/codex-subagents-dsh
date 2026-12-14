@@ -33,10 +33,22 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-VERSION = "0.2.3"
+import dsh_runtime
+
+try:
+    VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="ascii").strip()
+except (OSError, UnicodeError):
+    VERSION = ""  # Report SOURCE_INCOMPLETE through the normal JSON error channel.
 SKILL_NAME = "codex-subagents-dsh"
+
+
+def _codex_home() -> Path:
+    configured = os.environ.get("CODEX_HOME")
+    return _absolute_arg(configured) if configured else Path.home() / ".codex"
+
+
 def _default_dest() -> Path:
-    return Path.home() / ".agents" / "skills" / SKILL_NAME
+    return _codex_home() / "skills" / SKILL_NAME
 
 
 def _default_config_home() -> Path:
@@ -48,6 +60,8 @@ def _effective_paths(arguments: argparse.Namespace) -> tuple[Path, Path]:
     config_home = (_absolute_arg(arguments.config_home)
                    if arguments.config_home else _default_config_home())
     return dest, config_home
+
+
 PROFILE_NAMES = ("codex-dsh", "codex-dsh-review")
 HEADLESS_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-headless"]
 PROFILE_FILES = ("package.json", "cordis.yml", "cordis.patch.yml", "pnpm-workspace.yaml")
@@ -206,7 +220,7 @@ def _run_capture(command: list[str], cwd: Path, env: dict[str, str],
     return process.returncode, process.stdout
 
 
-def _node_version(interpreter: Path) -> tuple[int, int, int]:
+def _node_version(interpreter: Path, package: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="codex-dsh-node-") as temporary:
         env = _clean_env(Path(temporary))
         code, output = _run_capture([str(interpreter), "--version"], Path(temporary), env, 15)
@@ -215,26 +229,18 @@ def _node_version(interpreter: Path) -> tuple[int, int, int]:
     match = re.fullmatch(rb"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?\s*", output)
     if not match:
         raise InstallError("NODE_VERSION_INVALID", "The Node interpreter returned an unrecognized version.", 3)
+    required = dsh_runtime.node_range(package)
+    if required is not None:
+        error = dsh_runtime.engine_error(output.strip().decode("ascii", "replace"), required)
+        if error:
+            raise InstallError(error, "Check engines.node in the selected dsh package and "
+                               "pass a compatible Node executable with --dsh-command-json.", 3)
+        return
     version = tuple(int(part) for part in match.groups())
     if version < NODE_MINIMUM:
         raise InstallError(
             "NODE_VERSION_TOO_OLD",
-            "Node 22.19.0 or newer is required by the supported headless launcher.", 3)
-    return version  # type: ignore[return-value]
-
-
-def _package_root(entry: Path) -> Path | None:
-    for parent in (entry.parent.parent, entry.parent, entry.parent.parent.parent):
-        candidate = parent / "package.json"
-        if not candidate.is_file():
-            continue
-        try:
-            value = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(value, dict) and value.get("name") == "@deepseek-ai/dsh":
-            return parent
-    return None
+            "Legacy launchers without engines.node require Node 22.19.0 or newer.", 3)
 
 
 def _validate_command(raw: Any, *, require_package: bool) -> list[str]:
@@ -256,10 +262,11 @@ def _validate_command(raw: Any, *, require_package: bool) -> list[str]:
         raise InstallError("NODE_NOT_EXECUTABLE", "The configured Node interpreter is not executable.", 3)
     if interpreter.name.lower() not in {"node", "nodejs", "node.exe"}:
         raise InstallError("NODE_NOT_EXECUTABLE", "The first command item must be a Node interpreter.", 3)
-    _node_version(interpreter)
     if not _is_regular(entry):
         raise InstallError("DSH_ENTRY_INVALID", "The dsh entry must be a regular file.", 3)
-    if require_package and _package_root(entry) is None:
+    package = dsh_runtime.package_root(entry)
+    _node_version(interpreter, package)
+    if require_package and package is None:
         raise InstallError("DSH_PACKAGE_INVALID", "The dsh entry is not inside @deepseek-ai/dsh.", 3)
     with tempfile.TemporaryDirectory(prefix="codex-dsh-probe-") as temporary:
         home = Path(temporary)
@@ -318,16 +325,18 @@ def _discover_command() -> list[str]:
     if not node:
         raise InstallError(
             "NODE_NOT_FOUND",
-            "Node 22.19.0+ was not found; install dsh first or pass --dsh-command-json.", 3)
+            "Node was not found. Pass --dsh-command-json to select the interpreter and dsh entry.", 3)
     node_path = Path(node).resolve()
-    _node_version(node_path)
+    incompatible = None
     for root in _npm_roots():
         entry = root / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
         if not entry.is_file():
             continue
         try:
             candidate = _validate_command([str(node_path), str(entry)], require_package=True)
-        except InstallError:
+        except InstallError as exc:
+            if exc.code.startswith("NODE_"):
+                incompatible = exc
             continue
         return candidate
     dsh = shutil.which("dsh")
@@ -336,16 +345,18 @@ def _discover_command() -> list[str]:
         try:
             if shim.is_symlink():
                 target = shim.resolve(strict=True)
-                if target.name == "bin.js" and _package_root(target) is not None:
+                if target.name == "bin.js" and dsh_runtime.package_root(target) is not None:
                     return _validate_command([str(node_path), str(target)], require_package=True)
             elif shim.is_file():
                 sample = shim.read_bytes()[:65536]
                 if b"DSH_HOME" not in sample:
                     target = shim.resolve(strict=True)
-                    if target.name == "bin.js" and _package_root(target) is not None:
+                    if target.name == "bin.js" and dsh_runtime.package_root(target) is not None:
                         return _validate_command([str(node_path), str(target)], require_package=True)
         except (OSError, RuntimeError):
             pass
+    if incompatible:
+        raise incompatible
     raise InstallError(
         "DSH_NOT_FOUND",
         "No real @deepseek-ai/dsh npm entry was found (desktop shims that set DSH_HOME are skipped). "
@@ -387,10 +398,10 @@ def _collect_source(root: Path) -> tuple[dict[str, bytes], dict[str, int]]:
             raise InstallError("SOURCE_TOO_LARGE", "The source tree exceeded the installer size limit.", 5)
         files[rel] = data
         modes[rel] = 0o755 if rel.startswith("scripts/") and rel.endswith(".py") else 0o644
-    required = {"SKILL.md", "references/usage.md", "agents/openai.yaml",
+    required = {"SKILL.md", "VERSION", "references/usage.md", "agents/openai.yaml",
                 "scripts/run_dsh.py", "scripts/doctor.py", "scripts/supervision.py",
-                "scripts/manage_dsh.py", "scripts/artifacts.py"}
-    if not required.issubset(files):
+                "scripts/manage_dsh.py", "scripts/artifacts.py", "scripts/dsh_runtime.py"}
+    if not VERSION or not required.issubset(files):
         raise InstallError("SOURCE_INCOMPLETE", "The source tree is missing required skill files.", 5)
     return files, modes
 
@@ -1387,7 +1398,7 @@ def _new_launcher_text(template: str, role: str) -> str:
 
 def _prepare_global(root: Path, dest: Path, config_home: Path,
                     adopt_existing: bool = False) -> GlobalResult:
-    codex_home = Path.home() / ".codex"
+    codex_home = _codex_home()
     plans: list[GlobalPlan] = []
     warnings: list[str] = []
     adopted: list[str] = []
@@ -1838,7 +1849,7 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(description=__doc__,
                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dest", help="skill destination (default: ~/.agents/skills/codex-subagents-dsh)")
+    parser.add_argument("--dest", help="skill destination (default: $CODEX_HOME/skills/codex-subagents-dsh, under ~/.codex if unset)")
     parser.add_argument("--config-home", help="private config directory (default: ~/.dsh-codex)")
     parser.add_argument("--dsh-command-json",
                         help='JSON array [absolute node, absolute @deepseek-ai/dsh entry]')

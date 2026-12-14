@@ -1,99 +1,43 @@
 ---
 name: codex-subagents-dsh
-description: 把明确、限定范围的子任务通过普通 Codex subagent 交给独立 DeepSeek Harness headless 进程；支持持久/单次 profile、有序 patch、session 恢复、硬预算与可选状态观察。
+description: 通过原生 Codex 启动器把获准的子任务交给 DeepSeek Harness。用于核对模型路由、启动或续接任务、排查运行异常、验收收尾和升级桥接器。
 ---
 
-# codex-subagents-dsh
+# 用 DeepSeek Harness 执行子任务
 
-主 agent 定义任务、权限和验收；普通 subagent 只启动本技能的
-`scripts/run_dsh.py` 并回传结果。Harness 拥有自己的模型、上下文、工具和 session。
-所有角色、技能和插件的 subagent 委派统一使用 DSH **DeepSeek-V4.1-Flash Max**；
-原生 launcher 仅负责启动、观察和回传，不直接执行目标任务。
-完整操作、进度/错误语义和恢复规则见 [references/usage.md](references/usage.md)。
+先分清自己的角色。**主代理**负责授权、调度、独立验收与交付。**原生启动器**只管理指定进程。**Harness** 在自己的会话中完成目标任务。维护、诊断和查询状态无需发起模型请求。
 
-## 安装与兼容性维护
+## 主代理派发前
 
-更新已有安装时显式复用已加载技能目录作为 `--dest`，并复用 bridge 所在的
-`--config-home`；Codex 私有安装通常位于 `${CODEX_HOME:-$HOME/.codex}/skills`。
-安装器无参数目标仍是共享目录，不能据此覆盖其他 agent 的共享副本。保留已有
-profile、模型和有序 patches。升级校验与当前版本边界见
-[升级适配清单](references/upgrade-checklist.md)。
+1. 确定可独立验收的任务，写清绝对工作目录、允许读写的路径、禁做操作、交付物和可复现的验收方法。只读探索与实现分开。并行写入范围不得冲突。
+2. 在目标目录核对实际配置。下文使用默认私有安装位置。自定义安装以加载到的本技能目录和配置路径为准。
 
-## 主 agent
+```bash
+scripts="${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts"
+config="$HOME/.dsh-codex/bridge.json"
+workdir="$(pwd -P)"
+python3 -B "$scripts/doctor.py" --config "$config" --cwd "$workdir" --profile codex-dsh-review
+```
 
-1. 明确任务、绝对 cwd、允许的操作、验收条件，以及可选的 profile、按序 patch、
-   session_id、timeout 和状态文件。默认配置 `~/.dsh-codex/bridge.json`，profile
-   `codex-dsh`，模型 `deepseek-official / deepseek-flash / max`
-   （DeepSeek-V4.1-Flash Max），
-   `default_patches=[]`。首次派发或配置/patch 变化后，用 doctor 的合成结果核对
-   实际选择；不匹配时报告，除非用户明确另行指定，否则不切换模型。
-2. 检查当前会话真实提供的原生 subagent 工具 schema；使用普通 launcher，支持
-   `fork_turns="none"` 时使用它。工具名/字段变化时按实际 schema 调整，不依赖自定义
-   角色。原生启动器使用 Codex 解析后的默认模型与推理设置，不固定模型名称；
-   实际任务模型由 Harness profile 选择。若启动器先报模型不受支持，先检查原生
-   角色或全局默认配置；这时尚未进入 Harness。全局安装与旧角色迁移见
-   [README](README.md)。
-3. 先用 `scripts/manage_dsh.py prepare --config CONFIG --cwd CWD` 创建独立受管运行，
-   再把返回的 `run_dir` 和 `status_file` 交给启动器。仓库文件、借用输入和最终交付物
-   不属于 scratch；恢复所需材料保留到明确收尾。详见
-   [产物收尾](references/artifact-lifecycle.md)。发送完整消息；技能位置取自已加载技能的 base directory，路径按
-   `Path.home()` 动态解析：
+检查 `configurations` 中的默认 `codex-dsh` 和 `codex-dsh-review`。预期为 `deepseek-official / deepseek-flash / max`（DeepSeek-V4.1-Flash Max），默认补丁为空。用户指定其他组合时核对所选 profile 和有序补丁。第一次派发和选择、配置或环境变化后复查。`PARTIAL` 需逐项看 `failures` 与 `unverified`。配置不符或关键检查失败时报告原因，保留用户的模型、权限、审批和代理设置。
 
-   ```text
-   执行角色：你是普通 Codex subagent，直接执行本任务，不再递归委派。
-   先读技能：<skill-dir>/SKILL.md
-   配置：<home>/.dsh-codex/bridge.json
-   cwd：<绝对工作目录>
-   Harness 任务：<完整任务>
-   本次 profile：<省略表示默认>
-   本次 patches：<按应用顺序列出绝对路径；默认空>
-   session_id：<新会话省略；恢复时用上次返回值>
-   timeout：<显式硬预算秒数；省略时使用 bridge 的 hard_timeout_seconds（默认 null）>
-   run_dir：<prepare 返回的受管目录>
-   status_file：<prepare 返回的状态路径>
-   允许操作：<具体文件/目录与允许的命令>
-   验收条件：<实际产物或可核验结果>
-   将任务通过 stdin 或 run_dir/scratch 中 0600 的 UTF-8 文件传入 scripts/run_dsh.py；
-   必须传 --run-dir；
-   等待结束并返回完整结构化结果，不要代写目标产物。
-   ```
+3. 仅在准备提交一项已获准的调用时执行一次。已有 Tower 或上级提供的目录时直接沿用。
 
-4. 有其他独立工作时继续推进，依赖结果时等待同一 subagent。调用工具的等待窗口到期
-   只表示本次观察结束，不是任务失败。运行中可用 `scripts/manage_dsh.py status --status-file PATH`
-   查询；需要时用 `cancel --status-file PATH --reason user_cancelled` 请求取消。
-   状态查询、取消和恢复观察都不重新提交任务；不要启动第二个 session 重跑。
-5. 独立检查实际文件、差异或命令结果，分别报告 **Harness 完成状态**、
-   **任务验收状态** 和 **未解决的工具错误**。`harness_completed` 只表示执行层完成，
-   不证明验收通过；认证或模型请求失败时不要自动重试业务请求。
-6. 验收并交付后，由主 agent 执行 `manage_dsh.py finalize --run-dir DIR
-   --disposition accepted --delivered`；明确放弃时使用 `--disposition abandoned`。
-   这是主 agent 的正常收尾步骤，无需另请用户逐次批准。待验收、失败、取消、超时
-   与 UNKNOWN 运行保留恢复材料；UNKNOWN 不能破坏性收尾。检查收尾记录中的清理状态，
-   将清理问题与 Harness 执行结果、任务验收分别报告。
+```bash
+python3 -B "$scripts/manage_dsh.py" prepare --config "$config" --cwd "$workdir"
+```
 
-没有原生 subagent 工具时，可以安装、诊断和直接运行 Harness，但原生委派验收标为
-`NOT_VERIFIED`；直接执行证据不能替代原生 subagent 证据。
+4. 保留 `run_id`、`run_dir`、`status_file` 和清理警告。按当前工具的实际参数创建普通原生 launcher。支持时使用 `fork_turns="none"`。把完整任务、专用角色约束、上述路径和本次明确选择的参数写进消息。原生模型继承 Codex 设置，Harness 使用自己的 profile。工具缺失时报告 `NOT_VERIFIED`。原生启动失败时先查角色和 Codex 配置，不切换模型或自行替代委派。
 
-## 执行 subagent
+## 原生启动器
 
-1. 读 [references/usage.md](references/usage.md)，保持主 agent 的权限、范围、
-   审批、网络代理和环境策略。
-2. 使用主 agent 提供的受管目录；若尚未提供，先 prepare 并回报目录。将任务通过
-   stdin 或该目录的 scratch 文件传入脚本，不再委派：
+- 核对主代理指定的路径与选择。没有受管目录时先按上节准备一次并回传句柄。临时任务写入 `scratch/` 或通过 stdin 传入。不得递归委派、变更权限、修改目标产物或自行验收。
+- 按[调用约定](references/usage.md)运行一次 `scripts/run_dsh.py`。用同一个句柄等待、查询或请求取消。只回传任务所需的结果、会话和运行编号、错误、清理状态及证据位置。遇到请求失败或状态未知，保留现场并告知主代理，禁止自动重放。
 
-   ```bash
-   python3 <skill-dir>/scripts/run_dsh.py \
-     --config "$HOME/.dsh-codex/bridge.json" \
-     --cwd /absolute/task/workspace \
-     --run-dir /absolute/owned/run \
-     --task-file /absolute/owned/run/scratch/task.txt
-   ```
+## 主代理跟进与收尾
 
-   可选 `--profile NAME`、重复有序的 `--patch /absolute/file.yml`、
-   `--session-id ID` 和显式 `--timeout SECONDS`；受管状态路径自动选择，若显式传
-   `--status-file`，必须使用 prepare 返回的路径。仅旧的未受管调用可另选新路径。
-   默认 profile 与 `default_patches` 来自 bridge；本次覆盖不写回 profile。
-3. 返回完整结构化结果及必要摘要，不输出 `.env`、完整环境、认证头或密钥。
-   恢复 session 时保持相同 DSH_HOME、cwd、profile 和有序 patches；不自动重跑
-   未知状态的模型请求，不自行代写目标产物。
-   启动器保留受管文件，交由主 agent 验收后 finalize。
+- 一次观察到期后查原运行。心跳只证明监督进程存活。上下文压缩或恢复后，按原目标和未完事项继续，核对原任务的状态及产物，再决定下一步。已结束会话的后续任务要重新 `prepare`，只复用经核对的 `session_id`。
+- 独立核对文件、差异和测试。分开报告 `harness_completed`、工具错误、任务验收与未验证范围。诊断被截断时回查原始产物。
+- 验收并交付后由主代理执行 `manage_dsh.py finalize --run-dir DIR --disposition accepted --delivered`。明确放弃用 `--disposition abandoned`。待定或 `UNKNOWN` 保留恢复材料。核对收尾和清理警告，详见[产物管理](references/artifact-lifecycle.md)。
+
+安装、升级或排查兼容性时读 [README](README.md) 和[升级清单](references/upgrade-checklist.md)。

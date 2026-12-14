@@ -1,148 +1,49 @@
 # codex-subagents-dsh
 
-A Codex skill that routes scoped subagent tasks through an ordinary native launcher
-to **DSH DeepSeek-V4.1-Flash Max** (`deepseek-official / deepseek-flash / max`).
-The launcher starts and observes Harness; the main agent independently accepts the result.
+Run an authorized Codex subtask in DeepSeek Harness. Codex coordinates the work and verifies the output. An ordinary native launcher starts the headless process, watches it, and reports the result. Each invocation has a private run directory. A follow-up can reuse the Harness session.
 
-Version: **v0.2.3**. This release consolidates upgrade guidance and records the
-2026-11-11 compatibility recheck. Runtime behavior is unchanged from v0.2.2.
-
-| Need | Read |
-|---|---|
-| Delegate a task | [SKILL.md](SKILL.md) |
-| Profiles, sessions, status, cancellation and errors | [Operating guide](references/usage.md) |
-| Upgrade Codex or DSH | [Adaptation checklist and contract map](references/upgrade-checklist.md) |
-| Accept results and reclaim owned artifacts | [Artifact lifecycle](references/artifact-lifecycle.md) |
-| Latest dated validation | [2026-11-11 acceptance record](https://github.com/kl3574/codex-subagents-dsh/blob/v0.2.3/docs/testing/compatibility-2026-11-11.md) |
-
-## Requirements and verified scope
-
-- Linux/POSIX, Python 3.10+, Node 22.19+ and an existing real `@deepseek-ai/dsh` npm installation.
-- Verified on 2026-11-11: Codex CLI **0.167.1**, DSH **0.2.2-rc.1**. Resolve release
-  channels again for later upgrades; these are tested targets, not permanent minimum versions.
-- Windows execution is refused; macOS is unverified.
-- The dated functional check passed. Its global `config.toml` preservation check is
-  **PARTIAL** because a hash change could not be attributed; the record retains that limitation.
-
-The installer discovers the real npm entry and skips desktop shims that force their
-own `DSH_HOME`. It does not download/upgrade either CLI, edit shell profiles, copy
-`.env` files or call a model. A destination containing `.env` is rejected.
+[Run a task](SKILL.md) · [Options and errors](references/usage.md) · [Keep or remove artifacts](references/artifact-lifecycle.md) · [Check an upgrade](references/upgrade-checklist.md)
 
 ## Install or update
 
-For a new source checkout:
+Use Linux, Python 3.10+ and an installed [DeepSeek Harness CLI](https://github.com/deepseek-ai/deepseek-harness). Check the Node executable **recorded in the bridge** against the chosen CLI's `package.json`. The current compatibility baseline is in the [upgrade checklist](references/upgrade-checklist.md). Windows and macOS are unverified.
+
+From a reviewed checkout or extracted archive, check `VERSION` and run
 
 ```bash
-git clone --branch v0.2.3 --depth 1 https://github.com/kl3574/codex-subagents-dsh.git
-cd codex-subagents-dsh
+python3 -B scripts/install.py --json
 ```
 
-For an existing checkout, first save local changes, then fetch and select the release:
+The default skill directory is `${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh`. The private bridge defaults to `$HOME/.dsh-codex/bridge.json`. Use `--dest` and `--config-home` for other locations. Older installs may live in `~/.agents/skills`. Check the existing receipt and enabled copies first. A private install leaves the shared tree intact. Avoid enabling two copies with the same name.
 
-```bash
-git fetch --tags
-git checkout v0.2.3
-```
-
-From that checkout, or the extracted release archive, install to the explicit
-Codex-private destination:
-
-```bash
-python3 scripts/install.py \
-  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
-  --config-home "$HOME/.dsh-codex"
-```
-
-Keep an existing installation's destination explicit. The installer's historical
-no-argument destination is `~/.agents/skills/codex-subagents-dsh`, which may be shared
-with other agents. Source archives need no `.git` directory.
-
-| Option | When to use |
+| Situation | Install option |
 |---|---|
-| `--enable-global-routing` | Install/update the managed global instructions and `default`, `explorer`, `worker` launchers |
-| `--migrate-progress` | Existing schema-1 bridge: back it up and migrate to schema 2; the old default 300-second deadline is removed, custom deadlines retained |
-| `--update` | After reviewing a managed-file conflict; backs up and replaces the conflicting files |
-| `--adopt-existing-launchers` | With global routing enabled, after reviewing unrecognized custom roles that were otherwise preserved |
-| `--dsh-command-json '["/absolute/node","/absolute/dsh/lib/bin.js"]'` | Automatic discovery cannot find the intended installation |
+| Apply the managed routing instructions and three native launchers | `--enable-global-routing` |
+| The pinned Node or CLI is missing or incompatible | `--dsh-command-json '["/absolute/node","/absolute/dsh/lib/bin.js"]'` |
+| Upgrade a schema-1 bridge after checking its deadline | `--migrate-progress` removes the old 300-second default, preserving custom time limits |
+| Replace locally edited managed files after reviewing the conflict | `--update` |
+| Adopt a reviewed custom launcher | `--enable-global-routing --adopt-existing-launchers` |
 
-Fresh installations need no migration flag. A pre-receipt skill installation may
-need `--update` after its conflicts are reviewed. Repeating an unchanged install is idempotent.
+The installer uses the standard library. It does not download packages, copy credentials, invoke a model, run historical cleanup or edit shell settings. Inspect `status`, `warnings` and `global_routing` in its JSON report. Unrecognized roles stay intact and can yield `PARTIAL` even with exit code 0. Repeating an unchanged installation is safe.
 
-### Global routing and model inheritance
+## Global routing and model inheritance
 
-Add the global-routing flag to the installation command:
+With `--enable-global-routing` the installer updates the marked section of the effective Codex home's `AGENTS.md` and manages `agents/{default,explorer,worker}.toml`. Edit the source templates in `examples/` to change managed text. Personal instructions outside the markers stay in place. Ambiguous legacy blocks require review.
 
-```bash
-python3 scripts/install.py \
-  --dest "${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh" \
-  --config-home "$HOME/.dsh-codex" --enable-global-routing
-```
+Managed launchers inherit Codex settings. Upgrades remove root-level `model`, `model_reasoning_effort` and `service_tier` pins from managed roles and preserve unrelated fields. GPT-6.3 Astra Persistent can coordinate a task without imposing its reasoning setting on DeepSeek. The DSH profile selects the task model. Report a native startup rejection separately from Harness errors. This route relies on the current session's tools and permissions.
 
-This updates a managed block in `~/.codex/AGENTS.md` and the role instructions in
-`~/.codex/agents/{default,explorer,worker}.toml`. These global paths currently use
-`Path.home()/.codex`; a custom `CODEX_HOME` deployment needs separate path verification.
-
-Managed role files shed root-level `model`, `model_reasoning_effort` and `service_tier`
-pins while preserving unrelated fields. Native launchers inherit Codex settings;
-the actual task model comes from the DSH profile. A native-model startup rejection
-occurs before Harness and must be reported separately.
-
-Specialist names describe Harness tasks, not native workers that execute them directly.
-Check the effective profile/patch selection before delegation; only an explicit user
-choice changes the prescribed route. Existing profiles remain user-owned, so installation
-does not silently rewrite a mismatched model. The routing is an instruction/configuration
-contract, not a hard barrier against manual CLI overrides.
-
-Unrecognized launchers produce `PARTIAL` and remain untouched unless explicitly adopted.
-Changed files are backed up; unsafe or ambiguous legacy instructions are not overwritten.
-Without the routing flag, global Codex instruction/role files are not read or written.
-Separately installed skills retain their own files. Start a new Codex session to reload instructions.
-
-## Installation state
-
-| Location | Contents |
-|---|---|
-| Explicit `--dest` | Skill, references, examples and scripts; unknown user files are retained |
-| `config-home/bridge.json` | Private schema-2 bridge (`0600`) with the resolved Node/DSH command |
-| `config-home/profiles/` | Missing `codex-dsh` / `codex-dsh-review` initialized from the official headless template; existing profiles retained |
-| `config-home/patches/max.yml` | Optional max overlay; not added to `default_patches=[]` |
-| `config-home/install-receipt.json`, `backups/` | File hashes, install metadata and replacement backups |
-
-Existing credentials, profiles and patches are preserved. Runtime artifacts live under
-`DSH_HOME/.codex-dsh-wrapper/runs/`; installation performs no historical GC.
-
-## Verify and run
-
-Offline regression (no credentials/model required):
+## Verify the installation
 
 ```bash
-python3 -m unittest discover -s scripts -p 'test_*.py' -v
+scripts="${CODEX_HOME:-$HOME/.codex}/skills/codex-subagents-dsh/scripts"
+python3 -B "$scripts/doctor.py" --config "$HOME/.dsh-codex/bridge.json" \
+  --cwd "$(pwd -P)" --profile codex-dsh-review
 ```
 
-This skips optional installed-DSH checks. The [upgrade checklist](references/upgrade-checklist.md)
-provides the full configuration, loader, isolated-install and real-session validation sequence.
-Readiness alone is not model authentication or task acceptance.
+Check both effective model selections and each readiness result. The optional `--network` probe tests reachability. Neither check authenticates a model request. Reload Codex in a fresh process and confirm it resolves the intended skill. See the [upgrade checklist](references/upgrade-checklist.md) for tests and acceptance limits.
 
-Prepare one owned run and pass the returned directory to the launcher:
+## What persists
 
-```bash
-python3 scripts/manage_dsh.py prepare \
-  --config "$HOME/.dsh-codex/bridge.json" --cwd /absolute/task/workspace
-
-python3 scripts/run_dsh.py \
-  --config "$HOME/.dsh-codex/bridge.json" --cwd /absolute/task/workspace \
-  --run-dir /absolute/owned/run --task-file /absolute/owned/run/scratch/task.txt
-```
-
-The ordinary Codex subagent performs the second command as described in `SKILL.md`.
-A direct shell call does not establish native-delegation acceptance. After independent
-acceptance and delivery, the main agent closes the run:
-
-```bash
-python3 scripts/manage_dsh.py finalize \
-  --run-dir /absolute/owned/run --disposition accepted --delivered
-```
-
-For failures, recovery, explicit abandonment and diagnostic retention, follow the
-[artifact lifecycle](references/artifact-lifecycle.md). The operating guide owns the
-remaining CLI options and error semantics.
+- The private configuration directory holds `bridge.json` (0600), user-owned `profiles/`, optional `patches/max.yml`, `install-receipt.json` and replacement `backups/`. Missing profiles are created from the official headless template. Existing selections and patches are preserved.
+- The configured DSH home holds session history and `.codex-dsh-wrapper/runs/`. Keep task input in the run's scratch directory or pass it through stdin. Store deliverables in the authorized project or retained evidence.
+- The source repository records verification in `docs/testing/compatibility.md`. A local `VERSION` identifies the adapter revision and does not establish publication.

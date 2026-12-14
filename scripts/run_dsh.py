@@ -15,7 +15,7 @@ Exit codes: 0 Harness completed; 2 configuration; 3 launch; 4 authentication;
 10 wrapper-known session selection mismatch; 11 local I/O; 12 cancellation;
 13 cleanup/finalization issue (any captured answer is preserved).
 
-Installed protocol reference: @deepseek-ai/dsh-headless 0.2.2-rc.1 package
+Installed protocol reference: @deepseek-ai/dsh-headless package
 contract (lib/types/json-stream.d.ts) and entry point lib/index.js. Hashed
 implementation filenames vary by installation and are not stable source
 pointers. Raw task, stderr, tool inputs, tool results, reasoning and
@@ -52,6 +52,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 import supervision as sup  # noqa: E402  (same directory; script/direct import)
 import artifacts  # noqa: E402
+import dsh_runtime  # noqa: E402
 
 EXIT_CODES = {"config": 2, "launch": 3, "authentication": 4, "protocol": 5,
               "timeout": 6, "interrupted": 7, "harness": 8, "limit": 9,
@@ -335,6 +336,32 @@ class Prepared:
                 "profile": self.profile, "patches": [str(p) for p in self.patches]}
 
 
+def _check_node_engine(command: list[str]) -> None:
+    """Catch an npm upgrade that left the bridge pinned to an older Node."""
+    if len(command) != 2:
+        return
+    entry = Path(command[1])
+    if not entry.is_absolute():
+        return
+    try:
+        required = dsh_runtime.node_range(dsh_runtime.package_root(entry))
+    except (OSError, RuntimeError):
+        raise BridgeError("config", "DSH_ENTRYPOINT_INVALID") from None
+    if required is None:
+        return
+    try:
+        result = subprocess.run(
+            [command[0], "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, cwd="/", env={"PATH": os.defpath}, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        raise BridgeError("config", "NODE_VERSION_FAILED") from None
+    if result.returncode:
+        raise BridgeError("config", "NODE_VERSION_FAILED")
+    issue = dsh_runtime.engine_error(result.stdout.strip().decode("ascii", "replace"), required)
+    if issue:
+        raise BridgeError("config", issue)
+
+
 def prepare(args: argparse.Namespace) -> Prepared:
     """Validate without starting Harness or modifying a profile."""
     try:
@@ -371,6 +398,7 @@ def prepare(args: argparse.Namespace) -> Prepared:
         raise BridgeError("config", "DSH_ENTRYPOINT_NOT_EXECUTABLE")
     command = list(command)
     command[0] = str(entrypoint)
+    _check_node_engine(command)
     profile = args.profile if args.profile is not None else config.get("default_profile")
     if not isinstance(profile, str) or not _SAFE_NAME.fullmatch(profile):
         raise BridgeError("config", "PROFILE_NAME_INVALID")
