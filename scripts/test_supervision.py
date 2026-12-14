@@ -310,6 +310,15 @@ def spawn_sleeper():
 
 
 record()
+if mode == "wait-for-replacement":
+    # Hold the first event until the test has exchanged the status entry.
+    status = pathlib.Path(task["status_path"])
+    deadline = time.monotonic() + 8
+    while not status.is_symlink():
+        if time.monotonic() >= deadline:
+            sys.exit(3)
+        time.sleep(0.01)
+    mode = "normal"
 if mode == "invalid-json":
     print("{invalid", flush=True)
     sys.exit(0)
@@ -733,16 +742,22 @@ class StatusChannelTests(IntegrationBase):
         status = self.root / "channel.status.json"
         target = self.root / "channel-target.json"
         target.write_text("untouched", encoding="utf-8")
-        process = self.start({"mode": "silent", "hold": 1.0,
-                              "answer": "answer-preserved"}, status=status)
+        replacement = self.root / "channel-replacement"
+        replacement.symlink_to(target)
+        # Keep periodic writes outside the bounded handshake. Only the real
+        # publisher's running snapshot precedes the atomic fault injection.
+        process = self.start({"mode": "wait-for-replacement", "status_path": str(status),
+                              "answer": "answer-preserved"}, status=status,
+                             config=self.settings(heartbeat_seconds=30, stall_warning_seconds=60))
         self.wait_status(status, lambda d: d.get("phase") == "running")
-        Path(status).unlink()
-        Path(status).symlink_to(target)
+        replacement.replace(status)
         value = self.finish(process, expected=11)
+        self.assertTrue(status.is_symlink())
         self.assertFalse(value["harness_completed"])
         self.assertFalse(value["status_complete"])
         self.assertIsNotNone(value["status_error"])
         self.assertEqual(value["status_error"]["category"], "io")
+        self.assertEqual(value["status_error"]["code"], "STATUS_FILE_REPLACED")
         self.assertEqual(value["answer"], "answer-preserved")
         self.assertEqual(target.read_text(encoding="utf-8"), "untouched")
         self.assertIsNone(value["control_error"])
